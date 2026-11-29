@@ -271,6 +271,7 @@ class _CpuLookup:
 def train(argv: list[str]) -> int:
     import torch
     import torch.nn.functional as F
+    from torch.utils.checkpoint import checkpoint
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     data_dir, model_dir, out_dir = map(Path, argv[:3])
@@ -309,10 +310,21 @@ def train(argv: list[str]) -> int:
         lab = torch.tensor(ex["labels"][1:], device="cuda")
         h = lm(input_ids=ids).last_hidden_state[0, :-1]
         keep = lab != -100  # only the assistant tokens need logits (262k vocab)
-        logits = model.lm_head(h[keep]).float()
-        if softcap:
-            logits = softcap * torch.tanh(logits / softcap)
-        return F.cross_entropy(logits, lab[keep])
+        hk, lk = h[keep], lab[keep]
+
+        def chunk_loss(hc, lc):
+            logits = model.lm_head(hc).float()
+            if softcap:
+                logits = softcap * torch.tanh(logits / softcap)
+            return F.cross_entropy(logits, lc, reduction="sum")
+
+        # 512 tokens of float32 logits at a time (about 0.5 GB), recomputed in backward: a record
+        # with 2k+ assistant tokens (long write_file calls) needed several GB and killed the run
+        total = sum(
+            checkpoint(chunk_loss, hk[i : i + 512], lk[i : i + 512], use_reentrant=False)
+            for i in range(0, len(lk), 512)
+        )
+        return total / len(lk)
 
     val = [e for r in load(data_dir, "val") if (e := build_example(tok, r, edit_only))]
     val = [d for d in val if len(d["input_ids"]) <= MAX_LEN][: 2 if smoke else None]

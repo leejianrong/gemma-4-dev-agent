@@ -31,6 +31,13 @@ Observations are rebuilt in our JSON shape: exit codes are guessed (1 when a tra
 results and edit diffs are synthetic, `read_file` has no `total_lines`. Claude reads and tests more than E4B does (median 13
 calls), and there is no thought channel, so train and evaluate with `thinking_budget: 0` (A65).
 
+## Trainer fix
+
+Smith records carry far more assistant text than the Haiku ones (whole scripts in `write_file`). `loss_of` built float32
+logits for every assistant token at once, and one 8.6k-token validation record died with `CUDA driver error: device not ready`
+(three identical failures, a smoke run on the old data passed). The head and cross-entropy now run in 512-token chunks with
+checkpointing.
+
 ## Run
 
 `lora-e4b-smith1`: all-turns loss, rank 16, lr 1e-4, 2 epochs, 293 train and 35 val records, smith only (no Haiku
